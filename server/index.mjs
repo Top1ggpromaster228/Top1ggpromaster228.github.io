@@ -3,38 +3,31 @@
  *
  * Zero-dependency Node server that:
  * - stores admin-edited site data (menu, tables, contacts) in data/site-data.json;
- * - protects writes with a login that issues short-lived HMAC tokens;
- * - lets an admin register a new account with a secret setup code;
+ * - protects writes with a password login that issues short-lived HMAC tokens;
  * - serves the production build from dist/ with SPA fallback in production.
  *
- * Environment variables (put them in .env, see npm run start):
- *   PORT              – HTTP port (default 8787)
- *   ADMIN_LOGIN       – login of the env admin (default "admin")
- *   ADMIN_PASSWORD    – password of the env admin (login disabled when unset)
- *   ADMIN_SETUP_TOKEN – secret code required to register admins (registration disabled when unset)
- *   ADMIN_SECRET      – token signing secret (random per start when unset)
+ * Environment variables:
+ *   PORT            – HTTP port (default 8787)
+ *   ADMIN_LOGIN     – admin login (default "admin")
+ *   ADMIN_PASSWORD  – admin password (default "terra-admin", change in production!)
+ *   ADMIN_SECRET    – token signing secret (random per start when unset)
  */
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const PORT = Number(process.env.PORT || 8787);
 const ROOT = resolve(import.meta.dirname, '..');
 const DIST_DIR = join(ROOT, 'dist');
 const DATA_DIR = join(ROOT, 'data');
 const DATA_FILE = join(DATA_DIR, 'site-data.json');
-const ADMINS_FILE = join(DATA_DIR, 'admins.json');
 
 const ADMIN_LOGIN = process.env.ADMIN_LOGIN || 'admin';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
-const ADMIN_SETUP_TOKEN = process.env.ADMIN_SETUP_TOKEN || '';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'terra-admin';
 const SECRET = process.env.ADMIN_SECRET || randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
-const LOGIN_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
-const MIN_PASSWORD_LENGTH = 12;
-const MAX_PASSWORD_LENGTH = 200;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -88,54 +81,24 @@ function readBearerToken(request) {
   return header.startsWith('Bearer ') ? header.slice(7) : '';
 }
 
-function safeEqual(a, b) {
-  const left = Buffer.from(String(a ?? ''));
-  const right = Buffer.from(String(b ?? ''));
-  return left.length === right.length && timingSafeEqual(left, right);
-}
-
-function hashPassword(password) {
-  const salt = randomBytes(16).toString('base64url');
-  const hash = scryptSync(password, salt, 64).toString('base64url');
-  return { salt, hash };
-}
-
-function verifyPassword(password, account) {
-  const given = scryptSync(password, account.salt, 64);
-  const wanted = Buffer.from(account.hash, 'base64url');
-  return given.length === wanted.length && timingSafeEqual(given, wanted);
-}
-
-function readAdmins() {
-  try {
-    const list = JSON.parse(readFileSync(ADMINS_FILE, 'utf8'));
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeAdmins(admins) {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(ADMINS_FILE, JSON.stringify(admins, null, 2), 'utf8');
-}
-
 function checkCredentials(login, password) {
-  const givenLogin = String(login ?? '');
-  const givenPassword = String(password ?? '');
+  const givenLogin = Buffer.from(String(login ?? ''));
+  const wantedLogin = Buffer.from(ADMIN_LOGIN);
+  const givenPassword = Buffer.from(String(password ?? ''));
+  const wantedPassword = Buffer.from(ADMIN_PASSWORD);
 
-  if (ADMIN_PASSWORD && safeEqual(givenLogin, ADMIN_LOGIN) && safeEqual(givenPassword, ADMIN_PASSWORD)) {
-    return true;
-  }
+  const loginOk =
+    givenLogin.length === wantedLogin.length && timingSafeEqual(givenLogin, wantedLogin);
+  const passwordOk =
+    givenPassword.length === wantedPassword.length &&
+    timingSafeEqual(givenPassword, wantedPassword);
 
-  const account = readAdmins().find((admin) => admin.login === givenLogin);
-  return Boolean(account) && verifyPassword(givenPassword, account);
+  return loginOk && passwordOk;
 }
 
 /* ----------------------------------------------- login rate limiting -- */
 
 const loginAttempts = new Map(); // ip -> { count, resetAt }
-const registerAttempts = new Map();
 const MAX_ATTEMPTS = 10;
 const ATTEMPT_WINDOW_MS = 5 * 60 * 1000;
 
@@ -143,17 +106,17 @@ function clientIp(request) {
   return request.socket.remoteAddress || 'unknown';
 }
 
-function isRateLimited(attempts, ip) {
-  const entry = attempts.get(ip);
+function isRateLimited(ip) {
+  const entry = loginAttempts.get(ip);
   if (!entry || entry.resetAt < Date.now()) return false;
   return entry.count >= MAX_ATTEMPTS;
 }
 
-function recordFailedAttempt(attempts, ip) {
+function recordFailedAttempt(ip) {
   const now = Date.now();
-  const entry = attempts.get(ip);
+  const entry = loginAttempts.get(ip);
   if (!entry || entry.resetAt < now) {
-    attempts.set(ip, { count: 1, resetAt: now + ATTEMPT_WINDOW_MS });
+    loginAttempts.set(ip, { count: 1, resetAt: now + ATTEMPT_WINDOW_MS });
   } else {
     entry.count += 1;
   }
@@ -253,7 +216,7 @@ async function handleApi(request, response) {
 
   if (path === '/api/admin/login' && request.method === 'POST') {
     const ip = clientIp(request);
-    if (isRateLimited(loginAttempts, ip)) {
+    if (isRateLimited(ip)) {
       return sendJson(response, 429, { error: 'Слишком много попыток. Повторите позже.' });
     }
     let body;
@@ -263,50 +226,11 @@ async function handleApi(request, response) {
       return sendJson(response, error.statusCode || 400, { error: 'Некорректный запрос.' });
     }
     if (!checkCredentials(body.login, body.password)) {
-      recordFailedAttempt(loginAttempts, ip);
+      recordFailedAttempt(ip);
       return sendJson(response, 401, { error: 'Неверный логин или пароль.' });
     }
     loginAttempts.delete(ip);
     return sendJson(response, 200, { token: signToken() });
-  }
-
-  if (path === '/api/admin/register' && request.method === 'POST') {
-    if (!ADMIN_SETUP_TOKEN) {
-      return sendJson(response, 404, { error: 'Not found' });
-    }
-    const ip = clientIp(request);
-    if (isRateLimited(registerAttempts, ip)) {
-      return sendJson(response, 429, { error: 'Слишком много попыток. Повторите позже.' });
-    }
-    let body;
-    try {
-      body = await readJsonBody(request);
-    } catch (error) {
-      return sendJson(response, error.statusCode || 400, { error: 'Некорректный запрос.' });
-    }
-    if (!safeEqual(body.setupCode, ADMIN_SETUP_TOKEN)) {
-      recordFailedAttempt(registerAttempts, ip);
-      return sendJson(response, 401, { error: 'Неверный секретный код.' });
-    }
-    const login = String(body.login ?? '').trim();
-    const password = String(body.password ?? '');
-    if (!LOGIN_PATTERN.test(login)) {
-      return sendJson(response, 422, {
-        error: 'Логин: от 3 до 32 символов, латинские буквы, цифры, «_», «.» или «-».',
-      });
-    }
-    if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
-      return sendJson(response, 422, {
-        error: `Пароль: от ${MIN_PASSWORD_LENGTH} до ${MAX_PASSWORD_LENGTH} символов.`,
-      });
-    }
-    const admins = readAdmins();
-    if (login === ADMIN_LOGIN || admins.some((admin) => admin.login === login)) {
-      return sendJson(response, 409, { error: 'Такой логин уже занят.' });
-    }
-    admins.push({ login, ...hashPassword(password), createdAt: new Date().toISOString() });
-    writeAdmins(admins);
-    return sendJson(response, 201, { ok: true, login });
   }
 
   if (path === '/api/site-data' && request.method === 'GET') {
@@ -397,10 +321,7 @@ const server = createServer(async (request, response) => {
 
 server.listen(PORT, () => {
   console.log(`TERRÀ server listening on http://localhost:${PORT}`);
-  if (!ADMIN_PASSWORD) {
-    console.log('ADMIN_PASSWORD не задан: вход по логину из переменных окружения отключён.');
-  }
-  if (!ADMIN_SETUP_TOKEN) {
-    console.log('ADMIN_SETUP_TOKEN не задан: регистрация администраторов отключена.');
+  if (!process.env.ADMIN_PASSWORD || !process.env.ADMIN_LOGIN) {
+    console.log('Admin login/password: "admin" / "terra-admin" (set ADMIN_LOGIN and ADMIN_PASSWORD to change them)');
   }
 });
