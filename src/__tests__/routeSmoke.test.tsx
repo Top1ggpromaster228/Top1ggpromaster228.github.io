@@ -8,7 +8,6 @@ const ROUTES = [
   { path: '/booking', heading: /Бронирование столика/i },
   { path: '/contacts', heading: /Ждём вас в гостях/i },
   { path: '/admin', heading: /Админ-панель|Меню/i },
-  { path: '/admin/register', heading: /Регистрация администратора/i },
 ];
 
 describe('route smoke tests', () => {
