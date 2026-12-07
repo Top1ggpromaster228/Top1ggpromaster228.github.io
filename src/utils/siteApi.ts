@@ -52,6 +52,27 @@ export async function loginAdmin(
   }
 }
 
+export async function registerAdmin(
+  login: string,
+  password: string,
+  setupCode: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const response = await fetch('/api/admin/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ login, password, setupCode }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      return { ok: false, error: payload?.error ?? 'Не удалось создать администратора.' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Сервер недоступен.' };
+  }
+}
+
 export async function fetchSiteData(): Promise<PersistedSiteData | null> {
   if (typeof fetch !== 'function') return null;
   try {

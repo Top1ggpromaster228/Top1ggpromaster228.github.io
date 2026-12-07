@@ -15,6 +15,7 @@ import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
 import { MobileActionBar } from './components/MobileActionBar';
 import { AdminPage } from './components/admin/AdminPage';
+import { RegisterAdmin } from './components/admin/RegisterAdmin';
 
 function renderPage(path: string) {
   switch (path) {
@@ -42,6 +43,14 @@ function AppShell() {
     return (
       <div className="min-h-screen bg-[#FAF7F2] text-[#1F2421]">
         <AdminPage />
+      </div>
+    );
+  }
+
+  if (path === '/admin/register') {
+    return (
+      <div className="min-h-screen bg-[#FAF7F2] text-[#1F2421]">
+        <RegisterAdmin />
       </div>
     );
   }

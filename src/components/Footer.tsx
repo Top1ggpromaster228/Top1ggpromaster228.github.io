@@ -35,7 +35,9 @@ export function Footer() {
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               {t.footer.privacy}
             </a>
-            <p>{t.footer.copyright}</p>
+            <Link href="/admin/register" className="cursor-default select-text">
+              {t.footer.copyright}
+            </Link>
           </div>
         </div>
       </div>
