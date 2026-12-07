@@ -1,0 +1,19 @@
+{
+  "name": "TERRÀ Bistro — авторское бистро в Москве",
+  "short_name": "TERRÀ",
+  "description": "Камерное бистро с открытой дровяной кухней, сезонным меню и бронированием столиков онлайн.",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FAF7F2",
+  "theme_color": "#FAF7F2",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
